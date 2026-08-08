@@ -1,0 +1,22 @@
+services:
+  paperless-ai:
+    image: clusterzx/paperless-ai:latest
+    container_name: paperless-ai
+    # Bewusst KEIN automatischer Neustart: der Container ist der Ein/Aus-Schalter
+    # fuer Stapellaeufe. Er soll nach einem Reboot nicht von selbst hochkommen
+    # und die Ollama-Instanz auf dem Windows-PC anfunken.
+    restart: "no"
+    ports:
+      - "3010:3000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - PAPERLESS_AI_PORT=3000
+    networks:
+      - paperless-net
+
+networks:
+  paperless-net:
+    external: true
