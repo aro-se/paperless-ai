@@ -53,3 +53,41 @@ Die inhaltlich relevanten Schalter:
 
 `USE_PROMPT_TAGS` / `PROMPT_TAGS` sind für den Ollama-Pfad **nicht
 implementiert** (nur azure/openai/custom) — der Schalter wirkt hier nicht.
+
+## Firewall-Falle beim Ollama-Start (Windows)
+
+Wenn Windows beim Start von `ollama.exe` den Firewall-Dialog zeigt, ist
+**keine der beiden Schaltflächen richtig**:
+
+- „Zugriff zulassen" legt Regeln an, die *jeden Port von jeder Adresse*
+  erlauben. Die Windows-Firewall ist additiv — damit ist Ollama für das
+  gesamte LAN offen, und jede engere Regel wird überstimmt.
+- „Abbrechen" legt **Blockregeln** an. Blockregeln schlagen Erlaubnisregeln,
+  also ist der Port danach für alles dicht, auch für die erlaubten Server.
+  Symptom: `connect ETIMEDOUT 192.168.178.37:11434` im paperless-ai-Log,
+  Endlosschleife `Retrying configuration (attempt n/60)`, und die
+  paperless-ai-Oberfläche lädt nicht.
+
+Lösung: den Dialog gar nicht erst entstehen lassen. Es müssen genau diese
+zwei Regeln existieren, beide auf die Server beschränkt:
+
+```powershell
+New-NetFirewallRule -DisplayName "Ollama API (nur M920Q)" `
+  -Direction Inbound -Protocol TCP -LocalPort 11434 `
+  -RemoteAddress 192.168.178.99,192.168.178.100 -Action Allow -Profile Private
+
+New-NetFirewallRule -DisplayName "Ollama Programm (nur M920Q)" `
+  -Direction Inbound -Program "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe" `
+  -Protocol TCP -LocalPort 11434 `
+  -RemoteAddress 192.168.178.99,192.168.178.100 -Action Allow -Profile Private
+```
+
+Die Programmregel ist der Grund, warum der Dialog ausbleibt.
+
+Prüfen lässt sich das Ergebnis nur empirisch — die Regelliste sieht auch dann
+richtig aus, wenn eine Blockregel alles überstimmt:
+
+```bash
+ssh m920q  "curl -s -m 6 -o /dev/null -w '%{http_code}\n' http://192.168.178.37:11434/api/version"  # 200
+ssh pi     "curl -s -m 6 -o /dev/null -w '%{http_code}\n' http://192.168.178.37:11434/api/version"  # muss scheitern
+```
