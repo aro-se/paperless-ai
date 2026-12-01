@@ -1,93 +1,101 @@
-# paperless-ai auf M920Q1
+# paperless-ai with a local LLM
 
-Ergänzt Paperless-ngx um KI-gestützte Metadaten (Titel, Korrespondent, Datum,
-Dokumenttyp). Das Modell läuft **lokal** auf der RTX 5080 des Windows-Rechners
-per Ollama — es verlässt kein Dokument das Haus.
+AI-assisted metadata for my self-hosted [Paperless-ngx](https://docs.paperless-ngx.com)
+archive: title, correspondent, date and document type are suggested by
+[paperless-ai](https://github.com/clusterzx/paperless-ai). The model (Gemma 3 12B)
+runs **locally** via [Ollama](https://ollama.com) on the RTX 5080 of my desktop PC,
+so no document ever leaves the house.
 
-## Aufbau
+This repo holds the deployment, the batch script and the lessons learned — not
+paperless-ai itself.
+
+## Setup
 
 ```
-Paperless-ngx (M920Q1)  ──paperless-net──  paperless-ai (M920Q1)
-                                                  │  LAN
-                                                  ▼
-                                     Ollama + RTX 5080 (Windows, .37)
+Paperless-ngx (home server)  ── docker network ──  paperless-ai (home server)
+                                                         │  LAN
+                                                         ▼
+                                          Ollama + RTX 5080 (Windows desktop)
 ```
 
-`paperless-ai` erreicht Paperless intern über `paperless-webserver-1:8000`,
-deshalb muss Paperless **nicht** ins LAN geöffnet werden (lauscht weiterhin
-nur auf `127.0.0.1:8000`).
+paperless-ai talks to Paperless over the internal Docker network, so Paperless
+doesn't have to be exposed on the LAN at all.
 
-## Bewusste Entscheidungen
+## Design decisions
 
-- **`restart: "no"`** — der Container ist der Ein/Aus-Schalter für Stapelläufe
-  und soll nach einem Reboot nicht von selbst die Windows-Kiste anfunken.
-- **Ollama ohne Autostart**, `OLLAMA_KEEP_ALIVE=30s` — das Modell belegt rund
-  10,7 GB VRAM und gibt sie nach 30 s wieder frei. Sonst fehlen sie beim Zocken.
-- **Firewall auf dem Windows-Rechner** lässt Port 11434 nur von
-  `192.168.178.99` und `.100` zu. Ollama hat keine Authentifizierung.
-  Achtung: Der Ollama-Installer legt eine zu weite Regel für `ollama.exe` an —
-  die muss weg, sonst ist der Port für das ganze LAN offen.
+- **`restart: "no"`** – the container is the on/off switch for batch runs. It must
+  not come back on its own after a reboot and start hitting the desktop PC.
+- **Ollama does not autostart**, and `OLLAMA_KEEP_ALIVE=30s` – the model takes about
+  10.7 GB of VRAM and gives it back 30 seconds after the last request. Otherwise it
+  would be missing when I want to play a game.
+- **Ollama has no authentication**, so the Windows firewall only allows port 11434
+  from the two home servers. See the trap below — the installer gets this wrong.
 
-## Betrieb
+## Running a batch
 
-Stapellauf vom Windows-Rechner aus:
+From the Windows desktop:
 
 ```powershell
-.\paperless-ai-batch.ps1
+.\paperless-ai-batch.ps1             # full run
+.\paperless-ai-batch.ps1 -KeepOllama # leave Ollama running afterwards
+.\paperless-ai-batch.ps1 -StopOnly   # just shut everything down
 ```
 
-Startet Ollama, startet den Container, wartet bis nichts mehr passiert,
-fährt beides wieder herunter.
+It starts Ollama, waits for the API, starts the container on the server, follows the
+progress until nothing has happened for a few minutes, then stops the container and
+Ollama again so the VRAM is free.
 
-## Konfiguration
+## Configuration
 
-Liegt in `data/.env` (nicht versioniert, enthält den Paperless-API-Token).
-Die inhaltlich relevanten Schalter:
+Lives in `data/.env` (not committed – it contains the Paperless API token). The
+switches that matter for the results:
 
-| Variable | Wert | Wirkung |
+| Variable | Value | Effect |
 |---|---|---|
-| `RESTRICT_TO_EXISTING_TAGS` | `yes` | verwirft Tags außerhalb des Wortschatzes |
-| `RESTRICT_TO_EXISTING_DOCUMENT_TYPES` | `yes` | dito für Dokumenttypen |
-| `RESTRICT_TO_EXISTING_CORRESPONDENTS` | `no` | neue Absender dürfen entstehen |
-| `SYSTEM_PROMPT` | siehe `prompt.txt` | steuert Titel, Korrespondent, Datum |
+| `RESTRICT_TO_EXISTING_TAGS` | `yes` | drops tags that are not in my vocabulary |
+| `RESTRICT_TO_EXISTING_DOCUMENT_TYPES` | `yes` | same for document types |
+| `RESTRICT_TO_EXISTING_CORRESPONDENTS` | `no` | new senders may be created |
+| `SYSTEM_PROMPT` | custom | steers title, correspondent and date |
 
-`USE_PROMPT_TAGS` / `PROMPT_TAGS` sind für den Ollama-Pfad **nicht
-implementiert** (nur azure/openai/custom) — der Schalter wirkt hier nicht.
+`USE_PROMPT_TAGS` / `PROMPT_TAGS` are **not implemented for the Ollama backend**
+(only for Azure, OpenAI and custom endpoints) – setting them has no effect here.
 
-## Firewall-Falle beim Ollama-Start (Windows)
+## The Windows firewall trap when starting Ollama
 
-Wenn Windows beim Start von `ollama.exe` den Firewall-Dialog zeigt, ist
-**keine der beiden Schaltflächen richtig**:
+When Windows shows its firewall dialog the first time `ollama.exe` starts, **neither
+button is right**:
 
-- „Zugriff zulassen" legt Regeln an, die *jeden Port von jeder Adresse*
-  erlauben. Die Windows-Firewall ist additiv — damit ist Ollama für das
-  gesamte LAN offen, und jede engere Regel wird überstimmt.
-- „Abbrechen" legt **Blockregeln** an. Blockregeln schlagen Erlaubnisregeln,
-  also ist der Port danach für alles dicht, auch für die erlaubten Server.
-  Symptom: `connect ETIMEDOUT 192.168.178.37:11434` im paperless-ai-Log,
-  Endlosschleife `Retrying configuration (attempt n/60)`, und die
-  paperless-ai-Oberfläche lädt nicht.
+- **"Allow access"** creates rules that allow *any port from any address*. Windows
+  firewall rules are additive, so Ollama is now open to the whole LAN and every
+  narrower rule is overruled.
+- **"Cancel"** creates **block rules**. Block beats allow, so the port is now closed
+  for everything, including the servers that should reach it. Symptom: `connect
+  ETIMEDOUT <desktop-ip>:11434` in the paperless-ai log, an endless
+  `Retrying configuration (attempt n/60)` loop, and the paperless-ai UI never loads.
 
-Lösung: den Dialog gar nicht erst entstehen lassen. Es müssen genau diese
-zwei Regeln existieren, beide auf die Server beschränkt:
+The fix is to make sure the dialog never appears. Exactly these two rules must exist,
+both limited to the servers:
 
 ```powershell
-New-NetFirewallRule -DisplayName "Ollama API (nur M920Q)" `
+New-NetFirewallRule -DisplayName "Ollama API (servers only)" `
   -Direction Inbound -Protocol TCP -LocalPort 11434 `
-  -RemoteAddress 192.168.178.99,192.168.178.100 -Action Allow -Profile Private
+  -RemoteAddress <server-1-ip>,<server-2-ip> -Action Allow -Profile Private
 
-New-NetFirewallRule -DisplayName "Ollama Programm (nur M920Q)" `
+New-NetFirewallRule -DisplayName "Ollama program (servers only)" `
   -Direction Inbound -Program "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe" `
   -Protocol TCP -LocalPort 11434 `
-  -RemoteAddress 192.168.178.99,192.168.178.100 -Action Allow -Profile Private
+  -RemoteAddress <server-1-ip>,<server-2-ip> -Action Allow -Profile Private
 ```
 
-Die Programmregel ist der Grund, warum der Dialog ausbleibt.
+The program rule is what keeps the dialog from appearing.
 
-Prüfen lässt sich das Ergebnis nur empirisch — die Regelliste sieht auch dann
-richtig aus, wenn eine Blockregel alles überstimmt:
+The rule list looks correct even when a block rule is overruling everything, so the
+only reliable check is an empirical one – from an allowed and from a not-allowed
+machine:
 
 ```bash
-ssh m920q  "curl -s -m 6 -o /dev/null -w '%{http_code}\n' http://192.168.178.37:11434/api/version"  # 200
-ssh pi     "curl -s -m 6 -o /dev/null -w '%{http_code}\n' http://192.168.178.37:11434/api/version"  # muss scheitern
+# from a server: expect 200
+curl -s -m 6 -o /dev/null -w '%{http_code}\n' http://<desktop-ip>:11434/api/version
+# from any other machine: must fail
+curl -s -m 6 -o /dev/null -w '%{http_code}\n' http://<desktop-ip>:11434/api/version
 ```
